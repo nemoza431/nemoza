@@ -1,0 +1,1424 @@
+local plrs = game:GetService("Players")
+local rs = game:GetService("RunService")
+local uis = game:GetService("UserInputService")
+local sg = game:GetService("StarterGui")
+local ts = game:GetService("TweenService")
+local lp = plrs.LocalPlayer or plrs.PlayerAdded:Wait()
+
+local env = (getgenv and getgenv()) or _G
+if env._NemozaCamlockCleanup then
+	pcall(env._NemozaCamlockCleanup)
+end
+if env._DahoodCamlockCleanup then
+	pcall(env._DahoodCamlockCleanup)
+end
+
+local function safe_keycode(name, fallback)
+	local ok, enum_item = pcall(function()
+		return Enum.KeyCode[name]
+	end)
+	if ok and typeof(enum_item) == "EnumItem" then
+		return enum_item
+	end
+	return fallback
+end
+
+local fn_keycode = safe_keycode("Function", Enum.KeyCode.F5)
+
+local config = {
+	enabled = true,
+	esp_enabled = true,
+	name_esp_enabled = true,
+	lock_highlight_enabled = true,
+	lock_tag_enabled = true,
+	key = Enum.KeyCode.C,
+	toggle_esp_ui_key = Enum.KeyCode.K,
+	toggle_fov_ui_key = fn_keycode,
+	fallback_fov_ui_key = Enum.KeyCode.F5,
+	toggle_ui_key = Enum.KeyCode.Insert,
+	part = "Head",
+	y_offset = -0.2,
+	fov = 80,
+	min_fov = 20,
+	max_fov = 300,
+	max_dist = 1000,
+	min_dist = 50,
+	max_dist_limit = 5000,
+	smooth = 8.5,
+	min_smooth = 1.0,
+	max_smooth = 25.0,
+	thick = 1.5,
+	idle_clr = Color3.fromRGB(255, 70, 95),
+	target_clr = Color3.fromRGB(0, 255, 170),
+	highlight_clr = Color3.fromRGB(0, 255, 170),
+	highlight_fill = Color3.fromRGB(0, 255, 170),
+	lock_box_clr = Color3.fromRGB(0, 245, 255),
+	esp_clr = Color3.fromRGB(0, 215, 255),
+	esp_fill = Color3.fromRGB(0, 170, 255),
+	unlock_on_death = true,
+	center_fov = false,
+	wall_check = false,
+	unlock_behind_wall = false,
+	force_screen_gui_fov = true
+}
+
+local target = nil
+local highlight = nil
+local lock_box_container = nil
+local lock_box_lines = nil
+local lock_box_label = nil
+local esp_highlights = {}
+local esp_nametags = {}
+local fov_visible = true
+local main_ui_visible = true
+local is_mobile_mode = false
+local is_closing_ui = false
+local dragging_fov = false
+local dragging_dist = false
+local dragging_smooth = false
+local dragging_main_panel = false
+local main_panel_drag_offset = Vector2.zero
+local dragging_mobile_lock = false
+local mobile_lock_drag_offset = Vector2.zero
+local mobile_lock_moved = false
+local dragging_mobile_ui_btn = false
+local mobile_ui_drag_offset = Vector2.zero
+local mobile_ui_moved = false
+local listening_for_lock_key = false
+local selected_names = {}
+local search_query = ""
+local connections = {}
+
+local function tween(obj, info, props)
+	local t = ts:Create(obj, info, props)
+	t:Play()
+	return t
+end
+
+local function get_cam()
+	return workspace.CurrentCamera
+end
+
+local function get_fov_center()
+	local cam = get_cam()
+	if config.center_fov then
+		if cam and cam.ViewportSize.X > 1 and cam.ViewportSize.Y > 1 then
+			return Vector2.new(cam.ViewportSize.X * 0.5, cam.ViewportSize.Y * 0.5)
+		end
+		return Vector2.new(960, 540)
+	end
+	return uis:GetMouseLocation()
+end
+
+local use_drawing = (not config.force_screen_gui_fov)
+	and (typeof(Drawing) == "table" or typeof(Drawing) == "userdata")
+	and type(Drawing.new) == "function"
+
+local circle = nil
+local fallback_frame = nil
+local fallback_stroke = nil
+
+if use_drawing then
+	local ok, obj = pcall(function()
+		local c = Drawing.new("Circle")
+		c.Visible = true
+		c.Filled = false
+		c.Transparency = 1
+		c.NumSides = 64
+		c.Radius = config.fov
+		c.Thickness = config.thick
+		c.Position = get_fov_center()
+		c.Color = config.idle_clr
+		return c
+	end)
+	if ok and obj then
+		circle = obj
+	else
+		use_drawing = false
+	end
+end
+
+local main_gui = Instance.new("ScreenGui")
+main_gui.Name = "NemozaCamlockGui"
+main_gui.ResetOnSpawn = false
+main_gui.IgnoreGuiInset = true
+main_gui.DisplayOrder = 999999
+main_gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+
+local gui_parent_ok = false
+if type(gethui) == "function" then
+	gui_parent_ok = pcall(function()
+		local hui = gethui()
+		if hui then
+			main_gui.Parent = hui
+		else
+			error("no hui")
+		end
+	end)
+end
+if not gui_parent_ok then
+	local pgui = lp:FindFirstChildOfClass("PlayerGui") or lp:WaitForChild("PlayerGui", 5)
+	if pgui then
+		main_gui.Parent = pgui
+	end
+end
+
+if not use_drawing then
+	fallback_frame = Instance.new("Frame")
+	fallback_frame.Name = "NemozaFovCircle"
+	fallback_frame.AnchorPoint = Vector2.new(0.5, 0.5)
+	fallback_frame.Size = UDim2.fromOffset(config.fov * 2, config.fov * 2)
+	fallback_frame.Position = UDim2.fromOffset(get_fov_center().X, get_fov_center().Y)
+	fallback_frame.BackgroundTransparency = 1
+	fallback_frame.Visible = fov_visible
+	fallback_frame.ZIndex = 999999
+	fallback_frame.Parent = main_gui
+
+	local corner = Instance.new("UICorner")
+	corner.CornerRadius = UDim.new(1, 0)
+	corner.Parent = fallback_frame
+
+	fallback_stroke = Instance.new("UIStroke")
+	fallback_stroke.Thickness = config.thick
+	fallback_stroke.Color = config.idle_clr
+	fallback_stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+	fallback_stroke.Parent = fallback_frame
+end
+
+local function notify(title, msg)
+	pcall(function()
+		sg:SetCore("SendNotification", { Title = title, Text = msg, Duration = 2 })
+	end)
+end
+
+-- ================= PLATFORM PICKER ON LAUNCH =================
+local picker_frame = Instance.new("Frame")
+picker_frame.Name = "NemozaPlatformPicker"
+picker_frame.Size = UDim2.fromOffset(292, 152)
+picker_frame.AnchorPoint = Vector2.new(0.5, 0.5)
+picker_frame.Position = UDim2.fromScale(0.5, 0.5)
+picker_frame.BackgroundColor3 = Color3.fromRGB(13, 16, 24)
+picker_frame.BackgroundTransparency = 0.04
+picker_frame.BorderSizePixel = 0
+picker_frame.ZIndex = 1000000
+picker_frame.Parent = main_gui
+Instance.new("UICorner", picker_frame).CornerRadius = UDim.new(0, 12)
+
+local picker_stroke = Instance.new("UIStroke", picker_frame)
+picker_stroke.Thickness = 1.6
+picker_stroke.Color = Color3.fromRGB(0, 240, 255)
+
+local picker_title = Instance.new("TextLabel")
+picker_title.Size = UDim2.new(1, -24, 0, 26)
+picker_title.Position = UDim2.fromOffset(12, 12)
+picker_title.BackgroundTransparency = 1
+picker_title.Text = "NEMOZA HUB • เลือกโหมดใช้งาน"
+picker_title.TextColor3 = Color3.fromRGB(245, 248, 255)
+picker_title.Font = Enum.Font.GothamBold
+picker_title.TextSize = 13
+picker_title.TextXAlignment = Enum.TextXAlignment.Left
+picker_title.ZIndex = 1000001
+picker_title.Parent = picker_frame
+
+local picker_sub = Instance.new("TextLabel")
+picker_sub.Size = UDim2.new(1, -24, 0, 20)
+picker_sub.Position = UDim2.fromOffset(12, 36)
+picker_sub.BackgroundTransparency = 1
+picker_sub.Text = "เลือกอุปกรณ์ก่อนเปิด UI หลัก"
+picker_sub.TextColor3 = Color3.fromRGB(150, 165, 192)
+picker_sub.Font = Enum.Font.Gotham
+picker_sub.TextSize = 11
+picker_sub.TextXAlignment = Enum.TextXAlignment.Left
+picker_sub.ZIndex = 1000001
+picker_sub.Parent = picker_frame
+
+local pc_pick_btn = Instance.new("TextButton")
+pc_pick_btn.Size = UDim2.new(0.5, -16, 0, 66)
+pc_pick_btn.Position = UDim2.fromOffset(12, 68)
+pc_pick_btn.BackgroundColor3 = Color3.fromRGB(24, 48, 76)
+pc_pick_btn.Text = "คอม (PC)\nเมาส์ / คีย์บอร์ด"
+pc_pick_btn.TextColor3 = Color3.fromRGB(150, 245, 255)
+pc_pick_btn.Font = Enum.Font.GothamBold
+pc_pick_btn.TextSize = 12
+pc_pick_btn.AutoButtonColor = false
+pc_pick_btn.ZIndex = 1000001
+pc_pick_btn.Parent = picker_frame
+Instance.new("UICorner", pc_pick_btn).CornerRadius = UDim.new(0, 9)
+
+local mobile_pick_btn = Instance.new("TextButton")
+mobile_pick_btn.Size = UDim2.new(0.5, -16, 0, 66)
+mobile_pick_btn.Position = UDim2.new(0.5, 4, 0, 68)
+mobile_pick_btn.BackgroundColor3 = Color3.fromRGB(20, 82, 66)
+mobile_pick_btn.Text = "มือถือ (Mobile)\nปุ่มลอย + Center FOV"
+mobile_pick_btn.TextColor3 = Color3.fromRGB(210, 255, 238)
+mobile_pick_btn.Font = Enum.Font.GothamBold
+mobile_pick_btn.TextSize = 12
+mobile_pick_btn.AutoButtonColor = false
+mobile_pick_btn.ZIndex = 1000001
+mobile_pick_btn.Parent = picker_frame
+Instance.new("UICorner", mobile_pick_btn).CornerRadius = UDim.new(0, 9)
+
+-- ================= NEMOZA UNIFIED SINGLE WINDOW =================
+local PANEL_W = 332
+local PANEL_H = 420
+
+local main_panel = Instance.new("Frame")
+main_panel.Name = "NemozaUnifiedPanel"
+main_panel.Size = UDim2.fromOffset(PANEL_W, PANEL_H)
+main_panel.Position = UDim2.new(1, -PANEL_W - 18, 0.5, -math.floor(PANEL_H * 0.5))
+main_panel.BackgroundColor3 = Color3.fromRGB(13, 16, 24)
+main_panel.BackgroundTransparency = 0.05
+main_panel.BorderSizePixel = 0
+main_panel.ClipsDescendants = true
+main_panel.Active = true
+main_panel.Visible = false
+main_panel.Parent = main_gui
+Instance.new("UICorner", main_panel).CornerRadius = UDim.new(0, 12)
+
+local panel_stroke = Instance.new("UIStroke", main_panel)
+panel_stroke.Thickness = 1.5
+panel_stroke.Color = Color3.fromRGB(255, 255, 255)
+panel_stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+
+local border_grad = Instance.new("UIGradient", panel_stroke)
+border_grad.Color = ColorSequence.new({
+	ColorSequenceKeypoint.new(0.0, Color3.fromRGB(0, 240, 255)),
+	ColorSequenceKeypoint.new(0.5, Color3.fromRGB(150, 85, 255)),
+	ColorSequenceKeypoint.new(1.0, Color3.fromRGB(0, 255, 170))
+})
+
+local top_bar = Instance.new("Frame")
+top_bar.Size = UDim2.new(1, 0, 0, 40)
+top_bar.BackgroundColor3 = Color3.fromRGB(20, 24, 36)
+top_bar.BorderSizePixel = 0
+top_bar.Parent = main_panel
+Instance.new("UICorner", top_bar).CornerRadius = UDim.new(0, 12)
+
+local top_fix = Instance.new("Frame")
+top_fix.Size = UDim2.new(1, 0, 0, 12)
+top_fix.Position = UDim2.new(0, 0, 1, -12)
+top_fix.BackgroundColor3 = Color3.fromRGB(20, 24, 36)
+top_fix.BorderSizePixel = 0
+top_fix.Parent = top_bar
+
+local status_dot = Instance.new("Frame")
+status_dot.Size = UDim2.fromOffset(8, 8)
+status_dot.Position = UDim2.fromOffset(12, 16)
+status_dot.BackgroundColor3 = Color3.fromRGB(0, 245, 255)
+status_dot.BorderSizePixel = 0
+status_dot.Parent = top_bar
+Instance.new("UICorner", status_dot).CornerRadius = UDim.new(1, 0)
+
+local header = Instance.new("TextLabel")
+header.Size = UDim2.new(1, -108, 1, 0)
+header.Position = UDim2.fromOffset(26, 0)
+header.BackgroundTransparency = 1
+header.Text = "NEMOZA HUB"
+header.TextColor3 = Color3.fromRGB(245, 248, 255)
+header.Font = Enum.Font.GothamBold
+header.TextSize = 12
+header.TextTruncate = Enum.TextTruncate.AtEnd
+header.TextXAlignment = Enum.TextXAlignment.Left
+header.Parent = top_bar
+
+local function style_top_btn(btn, base_clr, hover_clr)
+	btn.BackgroundColor3 = base_clr
+	btn.AutoButtonColor = false
+	Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 6)
+	btn.MouseEnter:Connect(function()
+		tween(btn, TweenInfo.new(0.16), { BackgroundColor3 = hover_clr })
+	end)
+	btn.MouseLeave:Connect(function()
+		tween(btn, TweenInfo.new(0.16), { BackgroundColor3 = base_clr })
+	end)
+end
+
+local lock_top_btn = Instance.new("TextButton")
+lock_top_btn.Size = UDim2.fromOffset(42, 24)
+lock_top_btn.Position = UDim2.new(1, -104, 0.5, -12)
+lock_top_btn.Text = "LOCK"
+lock_top_btn.TextColor3 = Color3.fromRGB(220, 255, 240)
+lock_top_btn.Font = Enum.Font.GothamBold
+lock_top_btn.TextSize = 10
+lock_top_btn.Parent = top_bar
+style_top_btn(lock_top_btn, Color3.fromRGB(20, 92, 72), Color3.fromRGB(28, 122, 96))
+
+local collapse_btn = Instance.new("TextButton")
+collapse_btn.Size = UDim2.fromOffset(24, 24)
+collapse_btn.Position = UDim2.new(1, -56, 0.5, -12)
+collapse_btn.Text = "–"
+collapse_btn.TextColor3 = Color3.fromRGB(230, 235, 245)
+collapse_btn.Font = Enum.Font.GothamBold
+collapse_btn.TextSize = 14
+collapse_btn.Parent = top_bar
+style_top_btn(collapse_btn, Color3.fromRGB(34, 40, 56), Color3.fromRGB(54, 64, 86))
+
+local close_btn = Instance.new("TextButton")
+close_btn.Size = UDim2.fromOffset(24, 24)
+close_btn.Position = UDim2.new(1, -28, 0.5, -12)
+close_btn.Text = "✕"
+close_btn.TextColor3 = Color3.fromRGB(255, 235, 235)
+close_btn.Font = Enum.Font.GothamBold
+close_btn.TextSize = 11
+close_btn.Parent = top_bar
+style_top_btn(close_btn, Color3.fromRGB(175, 42, 62), Color3.fromRGB(230, 55, 80))
+
+-- Mobile floating controls
+local mobile_ui_btn = Instance.new("TextButton")
+mobile_ui_btn.Name = "NemozaMobileUiBtn"
+mobile_ui_btn.Size = UDim2.fromOffset(54, 34)
+mobile_ui_btn.Position = UDim2.fromOffset(14, 72)
+mobile_ui_btn.BackgroundColor3 = Color3.fromRGB(16, 22, 34)
+mobile_ui_btn.Text = "UI"
+mobile_ui_btn.TextColor3 = Color3.fromRGB(0, 245, 255)
+mobile_ui_btn.Font = Enum.Font.GothamBold
+mobile_ui_btn.TextSize = 12
+mobile_ui_btn.AutoButtonColor = false
+mobile_ui_btn.Visible = false
+mobile_ui_btn.ZIndex = 999995
+mobile_ui_btn.Parent = main_gui
+Instance.new("UICorner", mobile_ui_btn).CornerRadius = UDim.new(0, 8)
+local mobile_ui_stroke = Instance.new("UIStroke", mobile_ui_btn)
+mobile_ui_stroke.Color = Color3.fromRGB(0, 240, 255)
+mobile_ui_stroke.Thickness = 1.3
+
+local mobile_lock_btn = Instance.new("TextButton")
+mobile_lock_btn.Name = "NemozaMobileLockBtn"
+mobile_lock_btn.Size = UDim2.fromOffset(74, 48)
+mobile_lock_btn.Position = UDim2.new(1, -92, 0.62, 0)
+mobile_lock_btn.BackgroundColor3 = Color3.fromRGB(20, 92, 72)
+mobile_lock_btn.Text = "LOCK"
+mobile_lock_btn.TextColor3 = Color3.fromRGB(230, 255, 245)
+mobile_lock_btn.Font = Enum.Font.GothamBold
+mobile_lock_btn.TextSize = 13
+mobile_lock_btn.AutoButtonColor = false
+mobile_lock_btn.Visible = false
+mobile_lock_btn.ZIndex = 999995
+mobile_lock_btn.Parent = main_gui
+Instance.new("UICorner", mobile_lock_btn).CornerRadius = UDim.new(0, 12)
+local mobile_lock_stroke = Instance.new("UIStroke", mobile_lock_btn)
+mobile_lock_stroke.Color = Color3.fromRGB(0, 255, 170)
+mobile_lock_stroke.Thickness = 1.5
+
+-- Tabs Bar
+local tab_bar = Instance.new("Frame")
+tab_bar.Size = UDim2.new(1, -16, 0, 30)
+tab_bar.Position = UDim2.fromOffset(8, 46)
+tab_bar.BackgroundColor3 = Color3.fromRGB(18, 22, 32)
+tab_bar.BorderSizePixel = 0
+tab_bar.Parent = main_panel
+Instance.new("UICorner", tab_bar).CornerRadius = UDim.new(0, 8)
+
+local function make_tab_btn(text, idx)
+	local b = Instance.new("TextButton")
+	b.Size = UDim2.new(1 / 3, -4, 1, -4)
+	b.Position = UDim2.new((idx - 1) / 3, 2, 0, 2)
+	b.Text = text
+	b.Font = Enum.Font.GothamBold
+	b.TextSize = 10.5
+	b.AutoButtonColor = false
+	b.Parent = tab_bar
+	Instance.new("UICorner", b).CornerRadius = UDim.new(0, 6)
+	return b
+end
+
+local tab_lock_btn = make_tab_btn("Lock & FOV", 1)
+local tab_esp_btn = make_tab_btn("ESP", 2)
+local tab_targets_btn = make_tab_btn("Targets", 3)
+
+local body_holder = Instance.new("Frame")
+body_holder.Size = UDim2.new(1, -16, 1, -106)
+body_holder.Position = UDim2.fromOffset(8, 82)
+body_holder.BackgroundTransparency = 1
+body_holder.Parent = main_panel
+
+-- ---------- TAB 1: LOCK & FOV ----------
+local page_lock = Instance.new("Frame")
+page_lock.Size = UDim2.fromScale(1, 1)
+page_lock.BackgroundTransparency = 1
+page_lock.Parent = body_holder
+
+local quick_row = Instance.new("Frame")
+quick_row.Size = UDim2.new(1, 0, 0, 28)
+quick_row.BackgroundTransparency = 1
+quick_row.Parent = page_lock
+
+local fov_mode_btn = Instance.new("TextButton")
+fov_mode_btn.Size = UDim2.new(0.42, -3, 1, 0)
+fov_mode_btn.BackgroundColor3 = Color3.fromRGB(26, 78, 108)
+fov_mode_btn.Text = "MOUSE FOV"
+fov_mode_btn.TextColor3 = Color3.fromRGB(160, 245, 255)
+fov_mode_btn.Font = Enum.Font.GothamBold
+fov_mode_btn.TextSize = 10
+fov_mode_btn.AutoButtonColor = false
+fov_mode_btn.Parent = quick_row
+Instance.new("UICorner", fov_mode_btn).CornerRadius = UDim.new(0, 6)
+
+local wall_toggle_btn = Instance.new("TextButton")
+wall_toggle_btn.Size = UDim2.new(0.36, -4, 1, 0)
+wall_toggle_btn.Position = UDim2.new(0.42, 2, 0, 0)
+wall_toggle_btn.BackgroundColor3 = Color3.fromRGB(20, 92, 72)
+wall_toggle_btn.Text = "ทะลุกำแพง"
+wall_toggle_btn.TextColor3 = Color3.fromRGB(220, 255, 240)
+wall_toggle_btn.Font = Enum.Font.GothamBold
+wall_toggle_btn.TextSize = 10
+wall_toggle_btn.AutoButtonColor = false
+wall_toggle_btn.Parent = quick_row
+Instance.new("UICorner", wall_toggle_btn).CornerRadius = UDim.new(0, 6)
+
+local fov_toggle_btn = Instance.new("TextButton")
+fov_toggle_btn.Size = UDim2.new(0.22, -2, 1, 0)
+fov_toggle_btn.Position = UDim2.new(0.78, 2, 0, 0)
+fov_toggle_btn.BackgroundColor3 = Color3.fromRGB(20, 92, 72)
+fov_toggle_btn.Text = "วง FOV"
+fov_toggle_btn.TextColor3 = Color3.fromRGB(220, 255, 240)
+fov_toggle_btn.Font = Enum.Font.GothamBold
+fov_toggle_btn.TextSize = 10
+fov_toggle_btn.AutoButtonColor = false
+fov_toggle_btn.Parent = quick_row
+Instance.new("UICorner", fov_toggle_btn).CornerRadius = UDim.new(0, 6)
+
+local function make_slider_block(parent, y_pos, title_text, title_color, fill_color, init_ratio)
+	local lbl = Instance.new("TextLabel")
+	lbl.Size = UDim2.new(1, -4, 0, 20)
+	lbl.Position = UDim2.fromOffset(2, y_pos)
+	lbl.BackgroundTransparency = 1
+	lbl.Text = title_text
+	lbl.TextColor3 = title_color
+	lbl.Font = Enum.Font.GothamBold
+	lbl.TextSize = 11.5
+	lbl.TextXAlignment = Enum.TextXAlignment.Left
+	lbl.Parent = parent
+
+	local hit = Instance.new("TextButton")
+	hit.Size = UDim2.new(1, 0, 0, 24)
+	hit.Position = UDim2.fromOffset(0, y_pos + 20)
+	hit.BackgroundTransparency = 1
+	hit.Text = ""
+	hit.AutoButtonColor = false
+	hit.ZIndex = 3
+	hit.Parent = parent
+
+	local track = Instance.new("Frame")
+	track.Size = UDim2.new(1, -12, 0, 7)
+	track.Position = UDim2.fromOffset(6, y_pos + 28)
+	track.BackgroundColor3 = Color3.fromRGB(28, 34, 48)
+	track.BorderSizePixel = 0
+	track.ZIndex = 2
+	track.Parent = parent
+	Instance.new("UICorner", track).CornerRadius = UDim.new(1, 0)
+
+	local fill = Instance.new("Frame")
+	fill.Size = UDim2.new(init_ratio, 0, 1, 0)
+	fill.BackgroundColor3 = fill_color
+	fill.BorderSizePixel = 0
+	fill.ZIndex = 2
+	fill.Parent = track
+	Instance.new("UICorner", fill).CornerRadius = UDim.new(1, 0)
+
+	local knob = Instance.new("Frame")
+	knob.Size = UDim2.fromOffset(14, 14)
+	knob.AnchorPoint = Vector2.new(0.5, 0.5)
+	knob.Position = UDim2.new(init_ratio, 0, 0.5, 0)
+	knob.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+	knob.BorderSizePixel = 0
+	knob.ZIndex = 4
+	knob.Parent = track
+	Instance.new("UICorner", knob).CornerRadius = UDim.new(1, 0)
+
+	return lbl, hit, track, fill, knob
+end
+
+local function get_smooth_mode_label(s)
+	if s <= 3.0 then return "ไวคม"
+	elseif s <= 11.5 then return "เนียนสมดุล"
+	else return "นุ่มละมุน" end
+end
+
+local init_fov_ratio = math.clamp((config.fov - config.min_fov) / (config.max_fov - config.min_fov), 0, 1)
+local fov_title, slider_hit_area, slider_track, slider_fill, slider_knob = make_slider_block(
+	page_lock, 38, "FOV: " .. tostring(config.fov), Color3.fromRGB(240, 246, 255), Color3.fromRGB(0, 235, 255), init_fov_ratio
+)
+
+local init_dist_ratio = math.clamp((config.max_dist - config.min_dist) / (config.max_dist_limit - config.min_dist), 0, 1)
+local dist_title, dist_hit_area, dist_track, dist_fill, dist_knob = make_slider_block(
+	page_lock, 90, "ระยะล็อก: " .. tostring(config.max_dist) .. "m", Color3.fromRGB(160, 255, 210), Color3.fromRGB(0, 255, 170), init_dist_ratio
+)
+
+local init_smooth_ratio = math.clamp((config.smooth - config.min_smooth) / (config.max_smooth - config.min_smooth), 0, 1)
+local smooth_title, smooth_hit_area, smooth_track, smooth_fill, smooth_knob = make_slider_block(
+	page_lock, 142, string.format("SMOOTH: %.1f (%s)", config.smooth, get_smooth_mode_label(config.smooth)), Color3.fromRGB(205, 175, 255), Color3.fromRGB(165, 105, 255), init_smooth_ratio
+)
+
+local function format_bind_name(bind)
+	if bind == "MB4" or bind == "MB5" then return bind end
+	if typeof(bind) == "EnumItem" then
+		local n = string.lower(bind.Name)
+		if string.find(n, "button4", 1, true) or string.find(n, "xbutton1", 1, true) then return "MB4" end
+		if string.find(n, "button5", 1, true) or string.find(n, "xbutton2", 1, true) then return "MB5" end
+		if bind.Name == "MouseButton1" then return "LMB" end
+		if bind.Name == "MouseButton2" then return "RMB" end
+		if bind.Name == "MouseButton3" then return "MMB" end
+		return bind.Name
+	end
+	return tostring(bind)
+end
+
+local key_row = Instance.new("Frame")
+key_row.Size = UDim2.new(1, 0, 0, 32)
+key_row.Position = UDim2.fromOffset(0, 204)
+key_row.BackgroundColor3 = Color3.fromRGB(18, 22, 32)
+key_row.Parent = page_lock
+Instance.new("UICorner", key_row).CornerRadius = UDim.new(0, 8)
+
+local key_status_lbl = Instance.new("TextLabel")
+key_status_lbl.Size = UDim2.new(1, -138, 1, 0)
+key_status_lbl.Position = UDim2.fromOffset(10, 0)
+key_status_lbl.BackgroundTransparency = 1
+key_status_lbl.Text = "Lock: " .. format_bind_name(config.key)
+key_status_lbl.TextColor3 = Color3.fromRGB(190, 225, 255)
+key_status_lbl.Font = Enum.Font.GothamBold
+key_status_lbl.TextSize = 11
+key_status_lbl.TextXAlignment = Enum.TextXAlignment.Left
+key_status_lbl.Parent = key_row
+
+local bind_key_btn = Instance.new("TextButton")
+bind_key_btn.Size = UDim2.fromOffset(48, 24)
+bind_key_btn.Position = UDim2.new(1, -128, 0.5, -12)
+bind_key_btn.BackgroundColor3 = Color3.fromRGB(34, 44, 66)
+bind_key_btn.Text = "SET"
+bind_key_btn.TextColor3 = Color3.fromRGB(120, 240, 255)
+bind_key_btn.Font = Enum.Font.GothamBold
+bind_key_btn.TextSize = 10
+bind_key_btn.AutoButtonColor = false
+bind_key_btn.Parent = key_row
+Instance.new("UICorner", bind_key_btn).CornerRadius = UDim.new(0, 5)
+
+local mb4_btn = Instance.new("TextButton")
+mb4_btn.Size = UDim2.fromOffset(36, 24)
+mb4_btn.Position = UDim2.new(1, -76, 0.5, -12)
+mb4_btn.BackgroundColor3 = Color3.fromRGB(28, 34, 48)
+mb4_btn.Text = "MB4"
+mb4_btn.TextColor3 = Color3.fromRGB(220, 225, 235)
+mb4_btn.Font = Enum.Font.GothamBold
+mb4_btn.TextSize = 9.5
+mb4_btn.AutoButtonColor = false
+mb4_btn.Parent = key_row
+Instance.new("UICorner", mb4_btn).CornerRadius = UDim.new(0, 5)
+
+local mb5_btn = Instance.new("TextButton")
+mb5_btn.Size = UDim2.fromOffset(36, 24)
+mb5_btn.Position = UDim2.new(1, -38, 0.5, -12)
+mb5_btn.BackgroundColor3 = Color3.fromRGB(28, 34, 48)
+mb5_btn.Text = "MB5"
+mb5_btn.TextColor3 = Color3.fromRGB(220, 225, 235)
+mb5_btn.Font = Enum.Font.GothamBold
+mb5_btn.TextSize = 9.5
+mb5_btn.AutoButtonColor = false
+mb5_btn.Parent = key_row
+Instance.new("UICorner", mb5_btn).CornerRadius = UDim.new(0, 5)
+
+local lock_note = Instance.new("TextLabel")
+lock_note.Size = UDim2.new(1, -8, 0, 44)
+lock_note.Position = UDim2.fromOffset(4, 248)
+lock_note.BackgroundTransparency = 1
+lock_note.Text = "PC: Insert / F5 เปิด-ปิด UI\nMobile: กดปุ่มลอย UI และ LOCK (ลากย้ายได้)"
+lock_note.TextColor3 = Color3.fromRGB(130, 146, 175)
+lock_note.Font = Enum.Font.Gotham
+lock_note.TextSize = 11
+lock_note.TextXAlignment = Enum.TextXAlignment.Left
+lock_note.TextYAlignment = Enum.TextYAlignment.Top
+lock_note.Parent = page_lock
+
+-- ---------- TAB 2: ESP ----------
+local page_esp = Instance.new("Frame")
+page_esp.Size = UDim2.fromScale(1, 1)
+page_esp.BackgroundTransparency = 1
+page_esp.Visible = false
+page_esp.Parent = body_holder
+
+local function make_toggle_card(parent, y_pos, title, desc)
+	local btn = Instance.new("TextButton")
+	btn.Size = UDim2.new(1, 0, 0, 52)
+	btn.Position = UDim2.fromOffset(0, y_pos)
+	btn.BackgroundColor3 = Color3.fromRGB(20, 92, 72)
+	btn.Text = ""
+	btn.AutoButtonColor = false
+	btn.Parent = parent
+	Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 8)
+
+	local t_lbl = Instance.new("TextLabel")
+	t_lbl.Size = UDim2.new(1, -80, 0, 22)
+	t_lbl.Position = UDim2.fromOffset(12, 6)
+	t_lbl.BackgroundTransparency = 1
+	t_lbl.Text = title
+	t_lbl.TextColor3 = Color3.fromRGB(235, 255, 245)
+	t_lbl.Font = Enum.Font.GothamBold
+	t_lbl.TextSize = 12
+	t_lbl.TextXAlignment = Enum.TextXAlignment.Left
+	t_lbl.Parent = btn
+
+	local d_lbl = Instance.new("TextLabel")
+	d_lbl.Size = UDim2.new(1, -80, 0, 18)
+	d_lbl.Position = UDim2.fromOffset(12, 27)
+	d_lbl.BackgroundTransparency = 1
+	d_lbl.Text = desc
+	d_lbl.TextColor3 = Color3.fromRGB(185, 225, 210)
+	d_lbl.Font = Enum.Font.Gotham
+	d_lbl.TextSize = 10.5
+	d_lbl.TextXAlignment = Enum.TextXAlignment.Left
+	d_lbl.Parent = btn
+
+	local state_lbl = Instance.new("TextLabel")
+	state_lbl.Size = UDim2.fromOffset(58, 24)
+	state_lbl.Position = UDim2.new(1, -68, 0.5, -12)
+	state_lbl.BackgroundColor3 = Color3.fromRGB(10, 14, 22)
+	state_lbl.BackgroundTransparency = 0.25
+	state_lbl.Text = "ON"
+	state_lbl.TextColor3 = Color3.fromRGB(0, 255, 170)
+	state_lbl.Font = Enum.Font.GothamBold
+	state_lbl.TextSize = 11
+	state_lbl.Parent = btn
+	Instance.new("UICorner", state_lbl).CornerRadius = UDim.new(0, 5)
+
+	return btn, state_lbl
+end
+
+local esp_btn, esp_state = make_toggle_card(page_esp, 0, "ESP Highlight", "เน้นขอบและสีตัวผู้เล่นที่ยังไม่ถูกล็อก")
+local name_esp_btn, name_state = make_toggle_card(page_esp, 60, "Name Tag ESP", "แสดงชื่อผู้เล่นลอยเหนือหัว")
+local hl_lock_btn, hl_state = make_toggle_card(page_esp, 120, "Lock Highlight", "เน้นสีเป้าหมายที่กำลังล็อกอยู่")
+local tag_lock_btn, tag_state = make_toggle_card(page_esp, 180, "Lock Tag & Box", "กรอบมุมและป้ายระยะเป้าหมายที่ล็อก")
+
+-- ---------- TAB 3: TARGETS ----------
+local page_targets = Instance.new("Frame")
+page_targets.Size = UDim2.fromScale(1, 1)
+page_targets.BackgroundTransparency = 1
+page_targets.Visible = false
+page_targets.Parent = body_holder
+
+local search_box = Instance.new("TextBox")
+search_box.Size = UDim2.new(1, -56, 0, 30)
+search_box.BackgroundColor3 = Color3.fromRGB(20, 24, 34)
+search_box.PlaceholderText = "🔍 ค้นหาชื่อผู้เล่น..."
+search_box.PlaceholderColor3 = Color3.fromRGB(120, 130, 152)
+search_box.Text = ""
+search_box.TextColor3 = Color3.fromRGB(240, 246, 255)
+search_box.Font = Enum.Font.Gotham
+search_box.TextSize = 11.5
+search_box.TextXAlignment = Enum.TextXAlignment.Left
+search_box.ClearTextOnFocus = false
+search_box.Parent = page_targets
+Instance.new("UICorner", search_box).CornerRadius = UDim.new(0, 7)
+
+local search_pad = Instance.new("UIPadding", search_box)
+search_pad.PaddingLeft = UDim.new(0, 10)
+search_pad.PaddingRight = UDim.new(0, 10)
+
+local clear_btn = Instance.new("TextButton")
+clear_btn.Size = UDim2.fromOffset(50, 30)
+clear_btn.Position = UDim2.new(1, -50, 0, 0)
+clear_btn.Text = "CLR"
+clear_btn.TextColor3 = Color3.fromRGB(220, 230, 245)
+clear_btn.Font = Enum.Font.GothamBold
+clear_btn.TextSize = 10.5
+clear_btn.Parent = page_targets
+style_top_btn(clear_btn, Color3.fromRGB(34, 40, 56), Color3.fromRGB(54, 64, 86))
+
+local sub_info = Instance.new("TextLabel")
+sub_info.Size = UDim2.new(1, -4, 0, 20)
+sub_info.Position = UDim2.fromOffset(2, 34)
+sub_info.BackgroundTransparency = 1
+sub_info.Text = "เลือกแล้ว: 0 คน (ล็อกทุกคน)"
+sub_info.TextColor3 = Color3.fromRGB(145, 158, 180)
+sub_info.Font = Enum.Font.GothamMedium
+sub_info.TextSize = 11
+sub_info.TextXAlignment = Enum.TextXAlignment.Left
+sub_info.Parent = page_targets
+
+local scroll = Instance.new("ScrollingFrame")
+scroll.Size = UDim2.new(1, 0, 1, -58)
+scroll.Position = UDim2.fromOffset(0, 58)
+scroll.BackgroundColor3 = Color3.fromRGB(10, 12, 18)
+scroll.BackgroundTransparency = 0.25
+scroll.BorderSizePixel = 0
+scroll.ScrollBarThickness = 3
+scroll.ScrollBarImageColor3 = Color3.fromRGB(0, 235, 255)
+scroll.CanvasSize = UDim2.fromOffset(0, 0)
+scroll.Parent = page_targets
+Instance.new("UICorner", scroll).CornerRadius = UDim.new(0, 8)
+
+local scroll_pad = Instance.new("UIPadding", scroll)
+scroll_pad.PaddingTop = UDim.new(0, 5)
+scroll_pad.PaddingBottom = UDim.new(0, 5)
+scroll_pad.PaddingLeft = UDim.new(0, 5)
+scroll_pad.PaddingRight = UDim.new(0, 5)
+
+local layout = Instance.new("UIListLayout")
+layout.Padding = UDim.new(0, 5)
+layout.SortOrder = Enum.SortOrder.Name
+layout.Parent = scroll
+
+local footer_lbl = Instance.new("TextLabel")
+footer_lbl.Size = UDim2.new(1, -16, 0, 18)
+footer_lbl.Position = UDim2.new(0, 8, 1, -22)
+footer_lbl.BackgroundTransparency = 1
+footer_lbl.Text = "NEMOZA • K: ESP Tab • F5/Ins: Toggle UI"
+footer_lbl.TextColor3 = Color3.fromRGB(125, 140, 168)
+footer_lbl.Font = Enum.Font.GothamBold
+footer_lbl.TextSize = 9.5
+footer_lbl.TextXAlignment = Enum.TextXAlignment.Left
+footer_lbl.Parent = main_panel
+
+local active_tab = "lock"
+local function set_tab(name)
+	active_tab = name
+	page_lock.Visible = (name == "lock")
+	page_esp.Visible = (name == "esp")
+	page_targets.Visible = (name == "targets")
+
+	local tabs = {
+		{ btn = tab_lock_btn, active = (name == "lock") },
+		{ btn = tab_esp_btn, active = (name == "esp") },
+		{ btn = tab_targets_btn, active = (name == "targets") },
+	}
+	for _, t in ipairs(tabs) do
+		t.btn.BackgroundColor3 = t.active and Color3.fromRGB(30, 68, 96) or Color3.fromRGB(24, 29, 42)
+		t.btn.TextColor3 = t.active and Color3.fromRGB(130, 245, 255) or Color3.fromRGB(165, 175, 195)
+	end
+end
+
+tab_lock_btn.MouseButton1Click:Connect(function() set_tab("lock") end)
+tab_esp_btn.MouseButton1Click:Connect(function() set_tab("esp") end)
+tab_targets_btn.MouseButton1Click:Connect(function() set_tab("targets") end)
+set_tab("lock")
+
+local collapsed = false
+collapse_btn.MouseButton1Click:Connect(function()
+	if is_closing_ui then return end
+	collapsed = not collapsed
+	collapse_btn.Text = collapsed and "+" or "–"
+	tab_bar.Visible = not collapsed
+	body_holder.Visible = not collapsed
+	footer_lbl.Visible = not collapsed
+	local w = is_mobile_mode and math.min(312, math.max(260, (workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize.X or 360) - 36)) or PANEL_W
+	local h = is_mobile_mode and 386 or PANEL_H
+	tween(main_panel, TweenInfo.new(0.24, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {
+		Size = collapsed and UDim2.fromOffset(w, 40) or UDim2.fromOffset(w, h)
+	})
+end)
+
+-- ================= BRACKET LOCK BOX & HIGHLIGHT =================
+local function make_line_frame(parent)
+	local f = Instance.new("Frame")
+	f.BackgroundColor3 = config.lock_box_clr
+	f.BorderSizePixel = 0
+	f.ZIndex = 999990
+	f.Visible = false
+	f.Parent = parent
+	return f
+end
+
+local function remove_lock_box()
+	if lock_box_container then
+		pcall(function() lock_box_container:Destroy() end)
+		lock_box_container = nil
+	end
+	lock_box_lines = nil
+	lock_box_label = nil
+end
+
+local function create_lock_box()
+	remove_lock_box()
+	local holder = Instance.new("Folder")
+	holder.Name = "NemozaLockBracketHolder"
+	holder.Parent = main_gui
+
+	local lines = {
+		top_left_h = make_line_frame(holder),
+		top_left_v = make_line_frame(holder),
+		top_right_h = make_line_frame(holder),
+		top_right_v = make_line_frame(holder),
+		bot_left_h = make_line_frame(holder),
+		bot_left_v = make_line_frame(holder),
+		bot_right_h = make_line_frame(holder),
+		bot_right_v = make_line_frame(holder),
+	}
+
+	local tag = Instance.new("TextLabel")
+	tag.Name = "NemozaLockTargetLabel"
+	tag.AnchorPoint = Vector2.new(0.5, 1)
+	tag.BackgroundColor3 = Color3.fromRGB(13, 16, 24)
+	tag.BackgroundTransparency = 0.16
+	tag.TextColor3 = Color3.fromRGB(0, 255, 170)
+	tag.TextStrokeColor3 = Color3.fromRGB(0, 0, 0)
+	tag.TextStrokeTransparency = 0.25
+	tag.Font = Enum.Font.GothamBold
+	tag.TextSize = 10.5
+	tag.ZIndex = 999992
+	tag.Visible = false
+	tag.Parent = holder
+	Instance.new("UICorner", tag).CornerRadius = UDim.new(0, 4)
+
+	local st = Instance.new("UIStroke", tag)
+	st.Color = Color3.fromRGB(0, 245, 255)
+	st.Thickness = 1
+
+	lock_box_container = holder
+	lock_box_lines = lines
+	lock_box_label = tag
+end
+
+local function set_lock_box_visible(vis)
+	if lock_box_lines then
+		for _, f in pairs(lock_box_lines) do f.Visible = vis end
+	end
+	if lock_box_label then
+		lock_box_label.Visible = vis and config.lock_tag_enabled
+	end
+end
+
+local function get_distance_to_target(target_part)
+	local cam = get_cam()
+	if not target_part then return math.huge end
+	if lp.Character and lp.Character:FindFirstChild("HumanoidRootPart") then
+		return (lp.Character.HumanoidRootPart.Position - target_part.Position).Magnitude
+	elseif cam then
+		return (cam.CFrame.Position - target_part.Position).Magnitude
+	end
+	return 0
+end
+
+local function update_lock_box(char)
+	if not char or not char.Parent or not lock_box_lines or not lock_box_label then
+		set_lock_box_visible(false)
+		return
+	end
+	local cam = get_cam()
+	local head = char:FindFirstChild("Head")
+	local root = char:FindFirstChild("HumanoidRootPart")
+	if not cam or (not head and not root) then
+		set_lock_box_visible(false)
+		return
+	end
+	local top_world = head and (head.Position + Vector3.new(0, head.Size.Y * 0.55, 0)) or (root.Position + Vector3.new(0, 2.5, 0))
+	local bottom_world = root and (root.Position - Vector3.new(0, root.Size.Y * 0.5 + 2.4, 0)) or (top_world - Vector3.new(0, 5.2, 0))
+	local top_sp, top_vis = cam:WorldToViewportPoint(top_world)
+	local bot_sp, bot_vis = cam:WorldToViewportPoint(bottom_world)
+	if (not top_vis and not bot_vis) or top_sp.Z <= 0 or bot_sp.Z <= 0 then
+		set_lock_box_visible(false)
+		return
+	end
+	local screen_h = math.max(14, math.abs(bot_sp.Y - top_sp.Y))
+	local screen_w = math.clamp(math.floor(screen_h * 0.56), 10, 140)
+	local center_x = (top_sp.X + bot_sp.X) * 0.5
+	local x1 = math.floor(center_x - screen_w * 0.5)
+	local x2 = math.floor(center_x + screen_w * 0.5)
+	local y1 = math.floor(math.min(top_sp.Y, bot_sp.Y))
+	local y2 = math.floor(math.max(top_sp.Y, bot_sp.Y))
+	local box_w = math.max(10, x2 - x1)
+	local box_h = math.max(14, y2 - y1)
+	local arm_x = math.clamp(math.floor(box_w * 0.25), 4, 12)
+	local arm_y = math.clamp(math.floor(box_h * 0.20), 5, 16)
+	local t = 1.5
+	local l = lock_box_lines
+	l.top_left_h.Position = UDim2.fromOffset(x1, y1); l.top_left_h.Size = UDim2.fromOffset(arm_x, t)
+	l.top_left_v.Position = UDim2.fromOffset(x1, y1); l.top_left_v.Size = UDim2.fromOffset(t, arm_y)
+	l.top_right_h.Position = UDim2.fromOffset(x2 - arm_x, y1); l.top_right_h.Size = UDim2.fromOffset(arm_x, t)
+	l.top_right_v.Position = UDim2.fromOffset(x2 - t, y1); l.top_right_v.Size = UDim2.fromOffset(t, arm_y)
+	l.bot_left_h.Position = UDim2.fromOffset(x1, y2 - t); l.bot_left_h.Size = UDim2.fromOffset(arm_x, t)
+	l.bot_left_v.Position = UDim2.fromOffset(x1, y2 - arm_y); l.bot_left_v.Size = UDim2.fromOffset(t, arm_y)
+	l.bot_right_h.Position = UDim2.fromOffset(x2 - arm_x, y2 - t); l.bot_right_h.Size = UDim2.fromOffset(arm_x, t)
+	l.bot_right_v.Position = UDim2.fromOffset(x2 - t, y2 - arm_y); l.bot_right_v.Size = UDim2.fromOffset(t, arm_y)
+	for _, f in pairs(l) do f.Visible = true end
+
+	if config.lock_tag_enabled then
+		local plr = plrs:GetPlayerFromCharacter(char)
+		local shown_name = plr and plr.Name or char.Name
+		local d = math.floor(get_distance_to_target(target) + 0.5)
+		lock_box_label.Text = " " .. shown_name .. " [" .. tostring(d) .. "m] "
+		lock_box_label.Size = UDim2.fromOffset(math.max(60, #lock_box_label.Text * 6.2), 16)
+		lock_box_label.Position = UDim2.fromOffset(math.floor((x1 + x2) * 0.5), y1 - 2)
+		lock_box_label.Visible = true
+	else
+		lock_box_label.Visible = false
+	end
+end
+
+local function remove_highlight()
+	if highlight then pcall(function() highlight:Destroy() end); highlight = nil end
+end
+
+local function create_highlight(char)
+	remove_highlight()
+	if not config.lock_highlight_enabled or not char then return end
+	pcall(function()
+		local hl = Instance.new("Highlight")
+		hl.Name = "NemozaLockHighlight"
+		hl.Adornee = char
+		hl.FillColor = config.highlight_fill
+		hl.FillTransparency = 0.72
+		hl.OutlineColor = config.highlight_clr
+		hl.OutlineTransparency = 0
+		hl.Parent = char
+		highlight = hl
+	end)
+end
+
+-- ================= SYNC UI STATES =================
+local function set_card_state(btn, lbl, active)
+	btn.BackgroundColor3 = active and Color3.fromRGB(20, 92, 72) or Color3.fromRGB(95, 32, 42)
+	lbl.Text = active and "ON" or "OFF"
+	lbl.TextColor3 = active and Color3.fromRGB(0, 255, 170) or Color3.fromRGB(255, 145, 160)
+end
+
+local function sync_mobile_lock_btn()
+	if not mobile_lock_btn then return end
+	if target then
+		mobile_lock_btn.Text = "UNLOCK"
+		mobile_lock_btn.BackgroundColor3 = Color3.fromRGB(160, 44, 64)
+		mobile_lock_stroke.Color = Color3.fromRGB(255, 85, 115)
+	else
+		mobile_lock_btn.Text = "LOCK"
+		mobile_lock_btn.BackgroundColor3 = Color3.fromRGB(20, 92, 72)
+		mobile_lock_stroke.Color = Color3.fromRGB(0, 255, 170)
+	end
+end
+
+local function sync_all_ui()
+	set_card_state(esp_btn, esp_state, config.esp_enabled)
+	set_card_state(name_esp_btn, name_state, config.name_esp_enabled)
+	set_card_state(hl_lock_btn, hl_state, config.lock_highlight_enabled)
+	set_card_state(tag_lock_btn, tag_state, config.lock_tag_enabled)
+
+	lock_top_btn.BackgroundColor3 = config.enabled and Color3.fromRGB(20, 92, 72) or Color3.fromRGB(95, 32, 42)
+	lock_top_btn.TextColor3 = config.enabled and Color3.fromRGB(220, 255, 240) or Color3.fromRGB(185, 165, 170)
+
+	if config.center_fov then
+		fov_mode_btn.Text = "CENTER FOV"
+		fov_mode_btn.BackgroundColor3 = Color3.fromRGB(58, 38, 102)
+		fov_mode_btn.TextColor3 = Color3.fromRGB(220, 195, 255)
+	else
+		fov_mode_btn.Text = "MOUSE FOV"
+		fov_mode_btn.BackgroundColor3 = Color3.fromRGB(22, 78, 106)
+		fov_mode_btn.TextColor3 = Color3.fromRGB(150, 245, 255)
+	end
+
+	local through_wall = not config.wall_check
+	wall_toggle_btn.Text = through_wall and "ทะลุกำแพง" or "ติดกำแพง"
+	wall_toggle_btn.BackgroundColor3 = through_wall and Color3.fromRGB(20, 92, 72) or Color3.fromRGB(140, 85, 25)
+
+	fov_toggle_btn.BackgroundColor3 = fov_visible and Color3.fromRGB(20, 92, 72) or Color3.fromRGB(95, 32, 42)
+	sync_mobile_lock_btn()
+end
+
+local function clear_all_esp()
+	for plr, hl in pairs(esp_highlights) do if hl then pcall(function() hl:Destroy() end) end; esp_highlights[plr] = nil end
+end
+local function clear_all_nametags()
+	for plr, tag in pairs(esp_nametags) do if tag then pcall(function() tag:Destroy() end) end; esp_nametags[plr] = nil end
+end
+
+local function unlock_target(silent)
+	target = nil
+	remove_highlight()
+	remove_lock_box()
+	if header and header.Parent then
+		header.Text = is_mobile_mode and "NEMOZA • MOB" or "NEMOZA • PC"
+		header.TextColor3 = Color3.fromRGB(245, 248, 255)
+	end
+	if status_dot and status_dot.Parent then status_dot.BackgroundColor3 = Color3.fromRGB(0, 245, 255) end
+	sync_mobile_lock_btn()
+	if not silent then notify("NEMOZA", "Unlocked") end
+end
+
+local function apply_platform_mode(mobile)
+	is_mobile_mode = mobile
+	picker_frame.Visible = false
+
+	local vp = (workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize) or Vector2.new(1280, 720)
+	if mobile then
+		config.center_fov = true
+		local w = math.min(312, math.max(260, vp.X - 36))
+		local h = 386
+		main_panel.Size = UDim2.fromOffset(w, h)
+		main_panel.Position = UDim2.fromOffset(math.floor((vp.X - w) * 0.5), math.floor((vp.Y - h) * 0.5))
+		mobile_ui_btn.Visible = true
+		mobile_lock_btn.Visible = true
+		footer_lbl.Text = "NEMOZA MOBILE • ลากปุ่ม UI และ LOCK ได้"
+	else
+		config.center_fov = false
+		main_panel.Size = UDim2.fromOffset(PANEL_W, PANEL_H)
+		main_panel.Position = UDim2.new(1, -PANEL_W - 18, 0.5, -math.floor(PANEL_H * 0.5))
+		mobile_ui_btn.Visible = false
+		mobile_lock_btn.Visible = false
+		footer_lbl.Text = "NEMOZA PC • K: ESP Tab • F5/Ins: Toggle UI"
+	end
+
+	main_ui_visible = true
+	main_panel.Visible = true
+	unlock_target(true)
+	sync_all_ui()
+	notify("NEMOZA", mobile and "Mobile Mode Enabled" or "PC Mode Enabled")
+end
+
+pc_pick_btn.MouseButton1Click:Connect(function() apply_platform_mode(false) end)
+mobile_pick_btn.MouseButton1Click:Connect(function() apply_platform_mode(true) end)
+
+-- Toggle cards & controls
+esp_btn.MouseButton1Click:Connect(function() config.esp_enabled = not config.esp_enabled; if not config.esp_enabled then clear_all_esp() end; sync_all_ui() end)
+name_esp_btn.MouseButton1Click:Connect(function() config.name_esp_enabled = not config.name_esp_enabled; if not config.name_esp_enabled then clear_all_nametags() end; sync_all_ui() end)
+hl_lock_btn.MouseButton1Click:Connect(function() config.lock_highlight_enabled = not config.lock_highlight_enabled; if config.lock_highlight_enabled and target and target.Parent then create_highlight(target.Parent) else remove_highlight() end; sync_all_ui() end)
+tag_lock_btn.MouseButton1Click:Connect(function() config.lock_tag_enabled = not config.lock_tag_enabled; if lock_box_label then lock_box_label.Visible = config.lock_tag_enabled and (target ~= nil) end; sync_all_ui() end)
+lock_top_btn.MouseButton1Click:Connect(function() config.enabled = not config.enabled; if not config.enabled and target then unlock_target(true) end; sync_all_ui() end)
+fov_mode_btn.MouseButton1Click:Connect(function() config.center_fov = not config.center_fov; sync_all_ui() end)
+wall_toggle_btn.MouseButton1Click:Connect(function() config.wall_check = not config.wall_check; config.unlock_behind_wall = config.wall_check; sync_all_ui() end)
+fov_toggle_btn.MouseButton1Click:Connect(function() fov_visible = not fov_visible; if circle then pcall(function() circle.Visible = fov_visible end) end; if fallback_frame then fallback_frame.Visible = fov_visible end; sync_all_ui() end)
+
+-- Bind UI
+local function refresh_key_ui()
+	if listening_for_lock_key then
+		key_status_lbl.Text = "Press key/MB4/MB5..."
+		key_status_lbl.TextColor3 = Color3.fromRGB(255, 210, 80)
+		bind_key_btn.Text = "ESC"
+		bind_key_btn.BackgroundColor3 = Color3.fromRGB(140, 95, 25)
+	else
+		key_status_lbl.Text = "Lock: " .. format_bind_name(config.key)
+		key_status_lbl.TextColor3 = Color3.fromRGB(190, 225, 255)
+		bind_key_btn.Text = "SET"
+		bind_key_btn.BackgroundColor3 = Color3.fromRGB(34, 44, 66)
+	end
+	local label = format_bind_name(config.key)
+	mb4_btn.BackgroundColor3 = (label == "MB4") and Color3.fromRGB(20, 92, 72) or Color3.fromRGB(28, 34, 48)
+	mb5_btn.BackgroundColor3 = (label == "MB5") and Color3.fromRGB(20, 92, 72) or Color3.fromRGB(28, 34, 48)
+end
+local function set_lock_bind(new_bind) if not new_bind then return end; config.key = new_bind; listening_for_lock_key = false; refresh_key_ui() end
+bind_key_btn.MouseButton1Click:Connect(function() listening_for_lock_key = not listening_for_lock_key; refresh_key_ui() end)
+mb4_btn.MouseButton1Click:Connect(function() set_lock_bind("MB4") end)
+mb5_btn.MouseButton1Click:Connect(function() set_lock_bind("MB5") end)
+
+-- Sliders
+local function set_fov_value(val)
+	local clamped = math.clamp(math.floor(val + 0.5), config.min_fov, config.max_fov)
+	config.fov = clamped; fov_title.Text = "FOV: " .. tostring(clamped)
+	local ratio = (clamped - config.min_fov) / (config.max_fov - config.min_fov)
+	slider_fill.Size = UDim2.new(ratio, 0, 1, 0); slider_knob.Position = UDim2.new(ratio, 0, 0.5, 0)
+end
+local function set_dist_value(val)
+	local clamped = math.clamp(math.floor((val + 5) / 10) * 10, config.min_dist, config.max_dist_limit)
+	config.max_dist = clamped; dist_title.Text = "ระยะล็อก: " .. tostring(clamped) .. "m"
+	local ratio = (clamped - config.min_dist) / (config.max_dist_limit - config.min_dist)
+	dist_fill.Size = UDim2.new(ratio, 0, 1, 0); dist_knob.Position = UDim2.new(ratio, 0, 0.5, 0)
+end
+local function set_smooth_value(val)
+	local clamped = math.clamp(math.floor((val + 0.05) * 10) / 10, config.min_smooth, config.max_smooth)
+	config.smooth = clamped; smooth_title.Text = string.format("SMOOTH: %.1f (%s)", clamped, get_smooth_mode_label(clamped))
+	local ratio = (clamped - config.min_smooth) / (config.max_smooth - config.min_smooth)
+	smooth_fill.Size = UDim2.new(ratio, 0, 1, 0); smooth_knob.Position = UDim2.new(ratio, 0, 0.5, 0)
+end
+local function update_from_track(track, screen_x, setter, min_v, max_v)
+	if track.AbsoluteSize.X <= 0 then return end
+	setter(min_v + math.clamp((screen_x - track.AbsolutePosition.X) / track.AbsoluteSize.X, 0, 1) * (max_v - min_v))
+end
+
+slider_hit_area.InputBegan:Connect(function(input) if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then dragging_fov = true; update_from_track(slider_track, input.Position.X, set_fov_value, config.min_fov, config.max_fov) end end)
+dist_hit_area.InputBegan:Connect(function(input) if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then dragging_dist = true; update_from_track(dist_track, input.Position.X, set_dist_value, config.min_dist, config.max_dist_limit) end end)
+smooth_hit_area.InputBegan:Connect(function(input) if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then dragging_smooth = true; update_from_track(smooth_track, input.Position.X, set_smooth_value, config.min_smooth, config.max_smooth) end end)
+
+top_bar.InputBegan:Connect(function(input)
+	if dragging_fov or dragging_dist or dragging_smooth then return end
+	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+		dragging_main_panel = true
+		main_panel_drag_offset = Vector2.new(input.Position.X - main_panel.AbsolutePosition.X, input.Position.Y - main_panel.AbsolutePosition.Y)
+	end
+end)
+
+local function toggle_main_ui()
+	if is_closing_ui or picker_frame.Visible or not main_panel or not main_panel.Parent then return end
+	main_ui_visible = not main_ui_visible
+	main_panel.Visible = main_ui_visible
+end
+
+local function handle_lock_press()
+	if not config.enabled then return end
+	if target then
+		unlock_target(false)
+	else
+		local cam = get_cam()
+		if not cam then return end
+		local dist = config.fov
+		local temp_target = nil
+		local origin = get_fov_center()
+		local filter_active = false
+		for _ in pairs(selected_names) do filter_active = true; break end
+
+		local ray_params = RaycastParams.new()
+		ray_params.FilterType = Enum.RaycastFilterType.Exclude
+		ray_params.IgnoreWater = true
+
+		for _, v in ipairs(plrs:GetPlayers()) do
+			if v ~= lp and v.Character and v.Character.Parent then
+				local part = v.Character:FindFirstChild(config.part)
+				local hum = v.Character:FindFirstChildOfClass("Humanoid")
+				if part and part:IsA("BasePart") and ((not config.unlock_on_death) or (hum and hum.Health > 0)) then
+					if (not filter_active) or selected_names[v.Name] then
+						if get_distance_to_target(part) <= config.max_dist then
+							local pos, vis = cam:WorldToViewportPoint(part.Position)
+							if vis and pos.Z > 0 then
+								local mag = (Vector2.new(pos.X, pos.Y) - origin).Magnitude
+								if mag < dist then
+									local visible = true
+									if config.wall_check then
+										ray_params.FilterDescendantsInstances = { cam, lp.Character, v.Character }
+										local res = workspace:Raycast(cam.CFrame.Position, part.Position - cam.CFrame.Position, ray_params)
+										visible = (res == nil)
+									end
+									if visible then dist = mag; temp_target = part end
+								end
+							end
+						end
+					end
+				end
+			end
+		end
+
+		if temp_target then
+			target = temp_target
+			local char = target.Parent
+			local plr = plrs:GetPlayerFromCharacter(char)
+			if plr and esp_highlights[plr] then pcall(function() esp_highlights[plr]:Destroy() end); esp_highlights[plr] = nil end
+			if plr and esp_nametags[plr] then pcall(function() esp_nametags[plr]:Destroy() end); esp_nametags[plr] = nil end
+			create_highlight(char)
+			create_lock_box()
+			if header and header.Parent then header.Text = "LOCKED: " .. (plr and plr.Name or char.Name); header.TextColor3 = Color3.fromRGB(0, 255, 170) end
+			if status_dot and status_dot.Parent then status_dot.BackgroundColor3 = Color3.fromRGB(255, 70, 95) end
+			sync_mobile_lock_btn()
+			notify("NEMOZA", "Locked onto: " .. (plr and plr.Name or char.Name))
+		end
+	end
+end
+
+mobile_ui_btn.InputBegan:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+		dragging_mobile_ui_btn = true
+		mobile_ui_moved = false
+		mobile_ui_drag_offset = Vector2.new(input.Position.X - mobile_ui_btn.AbsolutePosition.X, input.Position.Y - mobile_ui_btn.AbsolutePosition.Y)
+	end
+end)
+mobile_ui_btn.MouseButton1Click:Connect(function()
+	if not mobile_ui_moved then toggle_main_ui() end
+end)
+
+mobile_lock_btn.InputBegan:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+		dragging_mobile_lock = true
+		mobile_lock_moved = false
+		mobile_lock_drag_offset = Vector2.new(input.Position.X - mobile_lock_btn.AbsolutePosition.X, input.Position.Y - mobile_lock_btn.AbsolutePosition.Y)
+	end
+end)
+mobile_lock_btn.MouseButton1Click:Connect(function()
+	if not mobile_lock_moved then handle_lock_press() end
+end)
+
+table.insert(connections, uis.InputChanged:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+		if dragging_fov then update_from_track(slider_track, input.Position.X, set_fov_value, config.min_fov, config.max_fov)
+		elseif dragging_dist then update_from_track(dist_track, input.Position.X, set_dist_value, config.min_dist, config.max_dist_limit)
+		elseif dragging_smooth then update_from_track(smooth_track, input.Position.X, set_smooth_value, config.min_smooth, config.max_smooth)
+		elseif dragging_main_panel then main_panel.Position = UDim2.fromOffset(input.Position.X - main_panel_drag_offset.X, input.Position.Y - main_panel_drag_offset.Y)
+		elseif dragging_mobile_lock then
+			mobile_lock_moved = true
+			mobile_lock_btn.Position = UDim2.fromOffset(input.Position.X - mobile_lock_drag_offset.X, input.Position.Y - mobile_lock_drag_offset.Y)
+		elseif dragging_mobile_ui_btn then
+			mobile_ui_moved = true
+			mobile_ui_btn.Position = UDim2.fromOffset(input.Position.X - mobile_ui_drag_offset.X, input.Position.Y - mobile_ui_drag_offset.Y)
+		end
+	end
+end))
+
+table.insert(connections, uis.InputEnded:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+		dragging_fov, dragging_dist, dragging_smooth, dragging_main_panel = false, false, false, false
+		dragging_mobile_lock, dragging_mobile_ui_btn = false, false
+	end
+end))
+
+-- Targets list
+local function update_selected_count()
+	local count = 0; for _ in pairs(selected_names) do count += 1 end
+	sub_info.Text = count > 0 and ("เลือกเป้าหมาย: " .. count .. " คน") or "เลือกแล้ว: 0 คน (ล็อกทุกคน)"
+	sub_info.TextColor3 = count > 0 and Color3.fromRGB(0, 255, 170) or Color3.fromRGB(145, 158, 180)
+end
+
+local function refresh_player_list()
+	for _, child in ipairs(scroll:GetChildren()) do if child:IsA("TextButton") then child:Destroy() end end
+	local q = string.lower(search_query)
+	for _, plr in ipairs(plrs:GetPlayers()) do
+		if plr ~= lp then
+			if q == "" or string.find(string.lower(plr.Name), q, 1, true) or string.find(string.lower(plr.DisplayName), q, 1, true) then
+				local is_sel = selected_names[plr.Name] == true
+				local item = Instance.new("TextButton")
+				item.Size = UDim2.new(1, -4, 0, 32)
+				item.BackgroundColor3 = is_sel and Color3.fromRGB(16, 62, 50) or Color3.fromRGB(22, 26, 38)
+				item.Text = ""; item.AutoButtonColor = false; item.Parent = scroll
+				Instance.new("UICorner", item).CornerRadius = UDim.new(0, 7)
+
+				local name_lbl = Instance.new("TextLabel", item)
+				name_lbl.Size = UDim2.new(1, -36, 1, 0); name_lbl.Position = UDim2.fromOffset(12, 0); name_lbl.BackgroundTransparency = 1
+				name_lbl.Text = plr.DisplayName ~= plr.Name and (plr.DisplayName .. " (@" .. plr.Name .. ")") or plr.Name
+				name_lbl.TextTruncate = Enum.TextTruncate.AtEnd; name_lbl.TextColor3 = is_sel and Color3.fromRGB(230, 255, 245) or Color3.fromRGB(210, 218, 235)
+				name_lbl.Font = is_sel and Enum.Font.GothamBold or Enum.Font.GothamSemibold; name_lbl.TextSize = 11.5; name_lbl.TextXAlignment = Enum.TextXAlignment.Left
+
+				local badge = Instance.new("TextLabel", item)
+				badge.Size = UDim2.fromOffset(22, 22); badge.Position = UDim2.new(1, -26, 0.5, -11); badge.BackgroundTransparency = 1
+				badge.Text = is_sel and "✓" or "+"; badge.TextColor3 = is_sel and Color3.fromRGB(0, 255, 170) or Color3.fromRGB(120, 132, 155); badge.Font = Enum.Font.GothamBold; badge.TextSize = 13
+
+				item.MouseButton1Click:Connect(function() selected_names[plr.Name] = (not is_sel) and true or nil; update_selected_count(); refresh_player_list() end)
+			end
+		end
+	end
+	scroll.CanvasSize = UDim2.fromOffset(0, layout.AbsoluteContentSize.Y + 12)
+end
+
+search_box:GetPropertyChangedSignal("Text"):Connect(function() search_query = search_box.Text; refresh_player_list() end)
+clear_btn.MouseButton1Click:Connect(function() table.clear(selected_names); search_box.Text = ""; search_query = ""; update_selected_count(); refresh_player_list() end)
+
+-- ESP & FOV render loop
+local function create_small_nametag(plr, head_part)
+	local ok, bb = pcall(function()
+		local gui = Instance.new("BillboardGui")
+		gui.Name = "NemozaSmallNameTag"; gui.Adornee = head_part; gui.Size = UDim2.fromOffset(110, 18)
+		gui.StudsOffset = Vector3.new(0, 1.9, 0); gui.AlwaysOnTop = true; gui.MaxDistance = 2500; gui.Parent = main_gui
+		local lbl = Instance.new("TextLabel")
+		lbl.Size = UDim2.fromScale(1, 1); lbl.BackgroundTransparency = 1
+		lbl.Text = plr.DisplayName ~= plr.Name and plr.DisplayName or plr.Name
+		lbl.TextColor3 = Color3.fromRGB(235, 246, 255); lbl.TextStrokeColor3 = Color3.fromRGB(10, 12, 18); lbl.TextStrokeTransparency = 0.25
+		lbl.Font = Enum.Font.GothamBold; lbl.TextSize = 11; lbl.Parent = gui
+		return gui
+	end)
+	return ok and bb or nil
+end
+
+local function update_esp_and_nametags()
+	local filter_active = false; for _ in pairs(selected_names) do filter_active = true; break end
+	local locked_char = target and target.Parent or nil
+	for plr, hl in pairs(esp_highlights) do if (not config.esp_enabled) or not plr or not plr.Parent or not plr.Character or plr.Character == locked_char then if hl then pcall(function() hl:Destroy() end) end; esp_highlights[plr] = nil end end
+	for plr, tag in pairs(esp_nametags) do if (not config.name_esp_enabled) or not plr or not plr.Parent or not plr.Character or plr.Character == locked_char then if tag then pcall(function() tag:Destroy() end) end; esp_nametags[plr] = nil end end
+	if not config.esp_enabled and not config.name_esp_enabled then return end
+	for _, plr in ipairs(plrs:GetPlayers()) do
+		if plr ~= lp and plr.Character and plr.Character ~= locked_char then
+			local char = plr.Character
+			local hum = char:FindFirstChildOfClass("Humanoid")
+			local alive = (not config.unlock_on_death) or (hum and hum.Health > 0)
+			local allowed = (not filter_active) or selected_names[plr.Name]
+			if config.esp_enabled and alive and allowed then
+				local hl = esp_highlights[plr]
+				if not hl or not hl.Parent then
+					local ok, h = pcall(function()
+						local x = Instance.new("Highlight"); x.Name = "NemozaEspHighlight"; x.Adornee = char
+						x.FillColor = config.esp_fill; x.FillTransparency = 0.82; x.OutlineColor = config.esp_clr; x.OutlineTransparency = 0.1; x.Parent = char; return x
+					end)
+					if ok and h then esp_highlights[plr] = h end
+				end
+			end
+			local head = char:FindFirstChild("Head") or char:FindFirstChild("HumanoidRootPart")
+			if config.name_esp_enabled and alive and allowed and head then
+				local tag = esp_nametags[plr]
+				if not tag or not tag.Parent then tag = create_small_nametag(plr, head); if tag then esp_nametags[plr] = tag end end
+			end
+		end
+	end
+end
+
+local function update_fov_visual(pos, color)
+	if circle then pcall(function() circle.Visible = fov_visible; circle.Radius = config.fov; circle.Thickness = config.thick; circle.Position = pos; circle.Color = color end) end
+	if fallback_frame and fallback_stroke then
+		fallback_frame.Visible = fov_visible; fallback_frame.Size = UDim2.fromOffset(config.fov * 2, config.fov * 2); fallback_frame.Position = UDim2.fromOffset(pos.X, pos.Y)
+		fallback_stroke.Thickness = config.thick; fallback_stroke.Color = color
+	end
+end
+
+local function detect_side_mouse_which(input)
+	if not input then return nil end
+	local ut_str = string.lower(tostring(input.UserInputType)); local kc_str = string.lower(tostring(input.KeyCode))
+	if string.find(ut_str, "button4", 1, true) or string.find(kc_str, "button4", 1, true) or string.find(ut_str, "xbutton1", 1, true) or string.find(kc_str, "xbutton1", 1, true) then return 4 end
+	if string.find(ut_str, "button5", 1, true) or string.find(kc_str, "button5", 1, true) or string.find(ut_str, "xbutton2", 1, true) or string.find(kc_str, "xbutton2", 1, true) then return 5 end
+	return nil
+end
+
+local function cleanup_all()
+	if is_closing_ui then return end; is_closing_ui = true; unlock_target(true)
+	for _, c in ipairs(connections) do pcall(function() c:Disconnect() end) end; table.clear(connections)
+	remove_highlight(); remove_lock_box(); clear_all_esp(); clear_all_nametags()
+	if circle then pcall(function() circle:Remove() end); circle = nil end
+	if main_gui then pcall(function() main_gui:Destroy() end); main_gui = nil; fallback_frame = nil end
+end
+close_btn.MouseButton1Click:Connect(cleanup_all)
+env._NemozaCamlockCleanup = cleanup_all
+
+table.insert(connections, uis.InputBegan:Connect(function(input, gpe)
+	if picker_frame.Visible then return end
+	local sw = detect_side_mouse_which(input)
+	if sw then
+		if listening_for_lock_key then set_lock_bind(sw == 4 and "MB4" or "MB5"); return end
+		if config.enabled and format_bind_name(config.key) == (sw == 4 and "MB4" or "MB5") then handle_lock_press() end
+		return
+	end
+	if listening_for_lock_key then
+		if input.KeyCode == Enum.KeyCode.Escape then listening_for_lock_key = false; refresh_key_ui(); return end
+		if input.UserInputType == Enum.UserInputType.MouseButton3 then set_lock_bind(Enum.UserInputType.MouseButton3); return end
+		if input.UserInputType == Enum.UserInputType.Keyboard and input.KeyCode ~= Enum.KeyCode.Unknown then set_lock_bind(input.KeyCode); return end
+	end
+	if input.KeyCode == config.toggle_fov_ui_key or input.KeyCode == config.fallback_fov_ui_key or input.KeyCode == config.toggle_ui_key then
+		if not is_mobile_mode then toggle_main_ui() end
+		return
+	end
+	if gpe then return end
+	if input.KeyCode == config.toggle_esp_ui_key then main_panel.Visible = true; main_ui_visible = true; set_tab("esp"); return end
+	if config.enabled and typeof(config.key) == "EnumItem" and input.KeyCode == config.key then handle_lock_press() end
+end))
+
+local rot = 0
+table.insert(connections, rs.RenderStepped:Connect(function(dt)
+	if is_closing_ui then return end
+	pcall(update_esp_and_nametags)
+	if border_grad and border_grad.Parent then rot = (rot + dt * 95) % 360; border_grad.Rotation = rot end
+
+	local origin = get_fov_center()
+	update_fov_visual(origin, target and config.target_clr or config.idle_clr)
+
+	if not config.enabled then set_lock_box_visible(false); return end
+	if target and target.Parent then
+		local hum = target.Parent:FindFirstChildOfClass("Humanoid")
+		if (config.unlock_on_death and hum and hum.Health <= 0) or get_distance_to_target(target) > config.max_dist then
+			unlock_target(true); return
+		end
+		local cam = get_cam()
+		if cam then
+			local desired_cf = CFrame.new(cam.CFrame.Position, target.Position + Vector3.new(0, config.y_offset, 0))
+			if config.smooth <= 1.05 then cam.CFrame = desired_cf
+			else
+				local alpha = 1 - math.exp(-config.smooth * math.clamp(dt, 0.001, 0.05))
+				cam.CFrame = cam.CFrame:Lerp(desired_cf, math.clamp(alpha, 0.02, 1))
+			end
+		end
+		if config.lock_highlight_enabled and not target.Parent:FindFirstChild("NemozaLockHighlight") then create_highlight(target.Parent) end
+		if not lock_box_container or not lock_box_container.Parent then create_lock_box() end
+		update_lock_box(target.Parent)
+	else
+		set_lock_box_visible(false)
+	end
+end))
+
+table.insert(connections, plrs.PlayerAdded:Connect(function() task.wait(0.15); if not is_closing_ui then refresh_player_list() end end))
+table.insert(connections, plrs.PlayerRemoving:Connect(function(plr)
+	selected_names[plr.Name] = nil
+	if esp_highlights[plr] then pcall(function() esp_highlights[plr]:Destroy() end); esp_highlights[plr] = nil end
+	if esp_nametags[plr] then pcall(function() esp_nametags[plr]:Destroy() end); esp_nametags[plr] = nil end
+	if target and target.Parent == plr.Character then unlock_target(true) end
+	update_selected_count(); if not is_closing_ui then refresh_player_list() end
+end))
+
+refresh_player_list()
+update_selected_count()
+refresh_key_ui()
+sync_all_ui()
